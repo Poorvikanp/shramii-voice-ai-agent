@@ -1,0 +1,12 @@
+
+langgraph
+langchain
+langchain-community
+langchain-google-genai
+langchain-groq
+rank_bm25
+psycopg[binary]
+pymongo
+python-dotenv
+fastapi
+uvicorn[standard]
