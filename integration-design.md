@@ -1,4 +1,4 @@
-<img width="1536" height="1024" alt="Shramii Voice AI Integration Design" src="https://github.com/user-attachments/assets/79d47897-0334-4796-9b99-ef9193a76d5f" />
+
 # Integration Design — Shramii Voice AI Agent
 
 ## 1. Overview
@@ -8,9 +8,7 @@ The system is designed to automate customer appointment confirmation and managem
 ## 2. High-Level Architecture
 
 **Customer / Call Simulator → FastAPI Backend → LangGraph Orchestrator**
-## Architecture Diagram
-
-![Shramii Voice AI Agent Integration Design](integration-design.png)
+<img width="1536" height="1024" alt="Shramii Voice AI Integration Design" src="https://github.com/user-attachments/assets/79d47897-0334-4796-9b99-ef9193a76d5f" />
 
 The LangGraph workflow coordinates three agents:
 
