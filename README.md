@@ -287,6 +287,8 @@ The project also includes ten structured JSONL examples in `samples.jsonl`.
 - Human escalation is a follow-up flag, not a live queue or interrupt.
 - The FAQ knowledge base contains a limited set of service information.
 - The API currently processes calls synchronously.
+- In follow-up cases, the "not confirmed" message replaces an earlier reply, so the transcript order is not chronological.
+- A successful slot change does not yet tell the customer the new time.
 
 ## Future Improvements
 
