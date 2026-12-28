@@ -1,3 +1,4 @@
+<img width="1536" height="1024" alt="Shramii Voice AI Integration Design" src="https://github.com/user-attachments/assets/79d47897-0334-4796-9b99-ef9193a76d5f" />
 # Integration Design — Shramii Voice AI Agent
 
 ## 1. Overview
