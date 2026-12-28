@@ -1,60 +1,107 @@
+# Shramii Voice AI Agent - Integration Design
 
-# Integration Design — Shramii Voice AI Agent
+**Status key:** Solid paths and the listed FastAPI/database workflow describe the current implementation. Dashed paths and items marked **Proposed** are production integrations, not implemented features.
 
-## 1. Overview
+## Architecture
 
-The system is designed to automate customer appointment confirmation and management for home appliance repair services using a multi-agent AI architecture. It processes simulated customer calls, extracts repair information, manages appointment slots, retrieves FAQs, and escalates unresolved cases to human operators.
+<!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
+```mermaid
+flowchart LR
+    subgraph Current["Current implementation"]
+        Simulator["Customer and call simulator"]
+        API["FastAPI integration layer"]
+        Graph["LangGraph orchestrator"]
+        Calling["Calling Agent"]
+        Route["Response routing"]
+        Retry["Invalid key retry"]
+        Detail["Detail Agent"]
+        Decision["Decision Agent"]
+        Followup["Pending human follow-up flag"]
+        DNC["Stop future calls and record request"]
+        PG[("PostgreSQL")]
+        Mongo[("MongoDB calls")]
+        LangSmith["LangSmith tracing"]
+    end
+    subgraph Proposed["Proposed production integrations"]
+        Platform["Existing Booking Platform"]
+        Telephony["Telephony provider"]
+        ReviewQueue["Human Review Queue"]
+    end
 
-## 2. High-Level Architecture
+    Simulator -->|"simulated call input"| API
+    API -->|"invoke workflow"| Graph
+    Graph --> Calling
+    Calling --> Route
+    Route -->|"confirm or reschedule"| Detail
+    Detail --> Decision
+    Route -->|"cancel"| Decision
+    Route -->|"no answer; skip Detail"| Decision
+    Decision -->|"follow-up required"| Followup
+    Route -->|"invalid key"| Retry
+    Retry -->|"retry Calling Agent"| Calling
+    Retry -->|"repeated failure"| Decision
+    Route -.->|"proposed DNC bypasses Detail"| DNC
+    DNC -.->|"proposed request record"| PG
+    Detail -->|"current DNC record update"| PG
+    Decision -->|"booking and schedule data"| PG
+    API -->|"transcript and decision record"| Mongo
+    Graph -->|"execution traces"| LangSmith
 
-**Customer / Call Simulator → FastAPI Backend → LangGraph Orchestrator**
-<img width="1536" height="1024" alt="Shramii Voice AI Integration Design" src="https://github.com/user-attachments/assets/79d47897-0334-4796-9b99-ef9193a76d5f" />
+    Telephony -.->|"proposed call webhooks"| API
+    Platform -.->|"proposed booking webhooks"| API
+    API -.->|"proposed visit and slot APIs"| Platform
+    Decision -.->|"proposed escalation"| ReviewQueue
+    Followup -.->|"proposed production queue"| ReviewQueue
+```
 
-The LangGraph workflow coordinates three agents:
+**Conditional routing:** Confirm/reschedule goes through Calling → Detail → Decision; cancel goes Calling → Decision. No answer skips Detail and is flagged for follow-up. Invalid keys retry Calling and repeated failures are escalated. The Do Not Call early exit shown dashed is proposed: currently, the Detail Agent detects the request and updates the customer's record. The current workflow records human-follow-up reasons; the separate queue is proposed.
 
-- **Calling Agent:** Handles simulated calls, confirmation, cancellation, rescheduling, invalid inputs, no-answer scenarios, and Do Not Call requests.
-- **Detail Agent:** Uses an LLM to extract appliance problems, landmarks, and preferred time slots from English, Hindi, and Hinglish responses. Uses RAG to retrieve relevant FAQs and pricing information.
-- **Decision Agent:** Checks appointment availability, updates bookings, allocates available slots, and identifies cases requiring human intervention.
+The current system accepts simulated call inputs and uses its own PostgreSQL booking workflow. It is **not connected** to an external booking platform or live telephony service.
 
-**Output:** Appointment confirmation, rescheduling, cancellation, or human escalation.
+## API and Webhook Contract
 
-## 3. API and Integration Layer
+### Currently implemented FastAPI endpoints
 
-The FastAPI backend exposes the following endpoints:
-
-| Endpoint | Purpose |
+| Method and endpoint | Purpose |
 |---|---|
-| `GET /health` | Checks application and database connectivity |
-| `POST /calls/{customer_id}` | Initiates a simulated customer-call workflow |
-| `GET /calls/{customer_id}/history` | Retrieves stored call history |
+| `GET /health` | Check application database connectivity |
+| `POST /calls/{customer_id}` | Run the simulated call workflow |
+| `GET /calls/{customer_id}/history` | Retrieve stored call history |
 
-For a future telephony integration, a provider such as Twilio or Exotel can initiate outbound calls and send call-status and customer-response webhooks to the backend. The webhook payload would be validated and passed to the LangGraph workflow.
+These are the current application endpoints, not the proposed booking-platform contract below.
 
-**Current implementation:** Text-based call simulation through FastAPI. External telephony integration is a proposed extension.
+### Proposed external integration APIs and webhooks
 
-## 4. Database Design
+| Direction | API / Webhook | Purpose |
+|---|---|---|
+| Platform → Us | Webhook `booking.created / updated / cancelled` | Keep visits in sync |
+| Telephony → Us | Webhook `call.status / keypress / speech` | Receive customer responses |
+| Us → Platform | `GET /visits?date=tomorrow` | Fetch visits to call |
+| Us → Platform | `GET /technicians/slots` | Check availability |
+| Us → Platform | `PATCH /visits/{id}` | Confirm, cancel or reschedule |
 
-- **PostgreSQL:** Stores structured customer records, appointment schedules, technician availability, and booking information.
-- **MongoDB:** Stores call transcripts, interaction history, and agent execution results.
+All external APIs, webhooks, and provider connections in this table are **proposed**; the current implementation uses simulated inputs and local database operations.
 
-The Decision Agent reads appointment availability and updates booking records. Call interactions are logged in MongoDB for tracking and review.
+## Data Stores
 
-## 5. Failure Handling and Reliability
+| Store | Tables / collection | Purpose and status |
+|---|---|---|
+| PostgreSQL | `customers`, `visits`, `technicians`, `waiting_list`, `call_responses`, `schedule` | Current structured customer, visit, response, and scheduling data |
+| MongoDB collection `calls` | `transcript`, extracted JSON, `decision`, `reasons`, `needs_human` | Current call history and workflow decision record |
 
-- No answer: Records the outcome and marks the case for follow-up.
-- Invalid keypad input: Allows another attempt before escalation.
-- Full appointment slot: Preserves the existing booking and requests human assistance.
-- Urgent complaints: Flags the case for priority human intervention.
-- Do Not Call: Blocks future simulated calling attempts for that customer.
-- LLM or processing failure: Captures the error for debugging and monitoring through LangSmith.
-- Database failure: Returns an API error instead of treating the operation as successful.
+The PostgreSQL schema defines `UNIQUE(technician_id, visit_date, slot)` on `schedule` to prevent double booking of technician appointment slots. Retain this constraint when adding the proposed platform integration.
 
-For production deployment, webhook signature verification, idempotency keys, retry policies, authentication, and persistent job queues should be added.
+## Human Review and Failure Handling
 
-## 6. Monitoring and Security
+Urgent complaints, unresolved cases, booking conflicts, and failed processing require human attention. Today the workflow flags cases with reasons / a pending human-follow-up state; it does **not** provide a persistent production review queue. The separate Human Review Queue in the diagram is proposed.
 
-LangSmith is used to trace agent executions and investigate successful and failed workflows. Environment variables store API keys and database connection strings; secrets are excluded from source control.
+| Failure or risk | Current behavior | Proposed production safeguard |
+|---|---|---|
+| Duplicate webhooks | No external webhooks are implemented | Detect by idempotency key and ignore duplicates |
+| Booking platform unavailable | No external platform connection | Queue updates, retry with exponential backoff, then alert |
+| LLM / model failure | Workflow errors are returned by the API and can be traced in LangSmith | Retry, then escalate to the Human Review Queue |
+| Invalid or fake webhook | No webhook receiver is implemented | Verify provider signatures before processing |
+| Database failure | Health check reports failure; workflow API returns an error | Return an error and never report an unsuccessful booking as confirmed |
+| Urgent complaint, unresolved case, booking conflict | Reasons are recorded and cases are flagged for follow-up | Route to a staffed Human Review Queue with urgency and outcome tracking |
 
-## 7. Future Integration
-
-The system can be extended with Twilio or Exotel for real outbound calls, webhook-based response processing, and a human-agent dashboard for reviewing escalated cases. The current implementation demonstrates the workflow using simulated customer interactions without placing real calls.
+LangSmith provides execution tracing in the current implementation. Webhook security, durable queuing, retry/alert policies, live telephony, external booking-platform synchronization, and the production human-review queue remain proposed.
