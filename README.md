@@ -23,23 +23,24 @@ The application uses LangGraph and LangChain to process customer responses in En
 
 ```mermaid
 flowchart TD
-    A[Customer] --> B[Calling Agent]
-    B --> C{Call outcome}
-    C -->|Confirm or reschedule| D[Detail Agent]
-    C -->|Cancel or no answer| E[Decision Agent]
-    D --> F[BM25 FAQ Retrieval]
-    F --> G[LLM Response]
-    G --> E
-    E --> H{Needs human review?}
-    H -->|Yes| I[Human Handoff]
-    H -->|No| J[Completed]
-    I --> K[Pending Human Review]
-    E --> L[(PostgreSQL)]
-    D --> M[(MongoDB)]
-    B --> N[LangSmith Tracing]
-    D --> N
-    E --> N
+    Run["run.py simulation"] -->|"direct graph invocation"| Graph["LangGraph"]
+    API["FastAPI"] -->|"API request"| Graph
+    Graph --> Calling["Calling Agent - internal invalid-key retries"]
+    Calling -->|"confirm or reschedule"| Detail["Detail Agent - extraction and FAQ"]
+    Calling -->|"cancel, no answer or repeated invalid key"| Decision["Decision Agent"]
+    Detail --> Decision
+    Decision -->|"booking and schedule updates"| PG[("PostgreSQL")]
+    Detail -->|"do-not-call update"| PG
+    Run -->|"stores call record"| Mongo[("MongoDB calls")]
+    API -->|"stores call record"| Mongo
+    Decision -->|"reasons require follow-up"| Human["Human handoff - sets a flag"]
+    Graph --> LangSmith["LangSmith tracing"]
+    Platform["Existing Booking Platform"]
+    Platform -.->|"proposed APIs and webhooks"| API
+    API -.->|"proposed APIs and webhooks"| Platform
 ```
+
+The response-specific paths are LangGraph conditional edges. `run.py` invokes the graph directly and bypasses FastAPI; the API is a separate entry point. Human handoff currently sets a follow-up flag only: there is no live review queue or LangGraph interrupt. The booking-platform connection is proposed and is not implemented.
 
 ## Technology Stack
 
@@ -60,7 +61,7 @@ flowchart TD
 ## Project Structure
 
 ```text
-voice-repair-agent/
+shramii-voice-ai-agent/
 ├── agents.py
 ├── api.py
 ├── data.py
@@ -80,8 +81,8 @@ voice-repair-agent/
 ### 1. Clone the repository
 
 ```bash
-git clone <your-github-repository-url>
-cd voice-repair-agent
+git clone https://github.com/Poorvikanp/shramii-voice-ai-agent.git
+cd shramii-voice-ai-agent
 ```
 
 ### 2. Create a virtual environment
@@ -104,30 +105,45 @@ pip install -r requirements.txt
 
 ### 4. Configure environment variables
 
-Create `.env` from `.env.example`.
+Create `.env` from `.env.example` and add any required model-provider credentials there. Keep `.env` private; do not add keys to source files or commit them.
 
-Configure:
+PowerShell:
 
-```env
-MODEL=google_genai:<model-name>
-GOOGLE_API_KEY=<your-google-api-key>
-GROQ_API_KEY=<your-groq-api-key>
-
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=<your-langsmith-api-key>
-LANGSMITH_PROJECT=voice-repair-agent
-
-PG_URL=postgresql://<user>:<password>@localhost:5432/shramii_voice_agent
-MONGO_URL=<your-mongodb-connection-uri>
+```powershell
+Copy-Item .env.example .env
 ```
 
-Never commit `.env` or API keys.
+Bash:
+
+```bash
+cp .env.example .env
+```
+
+The example's PostgreSQL URL matches the Compose service's local `postgres` user and database. Update it only if you change the Compose configuration.
 
 ### 5. Start databases
 
 ```bash
 docker compose up -d
 ```
+
+#### Initialize PostgreSQL
+
+Run this once for a new database, from the project root.
+
+PowerShell:
+
+```powershell
+Get-Content schema.sql | docker compose exec -T postgres psql -U postgres -d postgres
+```
+
+Bash:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d postgres < schema.sql
+```
+
+**Use carefully:** `schema.sql` drops and recreates the project tables. Re-running this command resets PostgreSQL table data. The service name, database, and user above match `docker-compose.yml` and `.env.example`.
 
 Ensure PostgreSQL and MongoDB are accessible using the configured connection strings.
 
@@ -137,7 +153,7 @@ Ensure PostgreSQL and MongoDB are accessible using the configured connection str
 python run.py
 ```
 
-The simulation processes ten customer scenarios, records call information and generates `results.md`.
+The simulation processes ten customer scenarios, records call information, and writes the eight designated cases to `results.md`. This report comes from the simulation; it is not a pytest test suite.
 
 ### 7. Start the API
 
@@ -219,7 +235,7 @@ The workflow flags cases requiring human review, including:
 - Unanswered questions
 - Do-not-call requests
 
-The current implementation records a pending human-review state. It does not implement a persistent human approval queue.
+The current implementation sets a human-follow-up flag and records reasons. It does not implement a live review queue or a LangGraph interrupt.
 
 ## LangSmith Observability
 
@@ -231,7 +247,7 @@ LANGSMITH_API_KEY=<your-key>
 LANGSMITH_PROJECT=voice-repair-agent
 ```
 
-The project includes successful and controlled failed execution traces.
+When tracing is enabled, LangSmith captures graph executions, including the controlled failure below.
 
 A controlled failure can be tested in Windows PowerShell:
 
@@ -258,7 +274,7 @@ The expected simulated RuntimeError demonstrates failure tracing.
 
 ## Test Results
 
-The simulation includes ten customers covering confirmation, invalid keys, no answer, unavailability, vague rescheduling, full slots, urgent safety concerns, cost questions, do-not-call requests, cancellation and Hinglish input.
+The ten simulation scenarios cover confirmation, invalid keys, no answer, unavailability, vague rescheduling, full slots, urgent safety concerns, cost questions, do-not-call requests, cancellation, and Hinglish input. The generated report includes the eight cases listed in `data.py`.
 
 See `results.md` for generated results.
 
@@ -267,13 +283,15 @@ The project also includes ten structured JSONL examples in `samples.jsonl`.
 ## Limitations
 
 - Voice calls are simulated using text and keypad inputs; no live telephony provider is connected.
-- Human escalation is recorded as a pending state, not a persistent approval workflow.
+- No external booking platform is connected; booking operations use the local PostgreSQL workflow.
+- Human escalation is a follow-up flag, not a live queue or interrupt.
 - The FAQ knowledge base contains a limited set of service information.
 - The API currently processes calls synchronously.
 
 ## Future Improvements
 
 - Integrate Twilio or Exotel for real voice calls.
+- Integrate an external booking platform through authenticated APIs and webhooks.
 - Add speech-to-text and text-to-speech.
 - Build a persistent human-review dashboard.
 - Add webhook authentication and idempotency.

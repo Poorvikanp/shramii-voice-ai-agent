@@ -256,6 +256,10 @@ def detail_agent(s: State):
     text = speech.lower()
 
     replies = list(s["replies"])
+    replies.append(
+        "Please tell us the appliance problem, an address landmark "
+        "and your preferred time slot."
+    )
     reasons = list(s["reasons"])
 
     # ------------------------------------------------
@@ -436,6 +440,14 @@ def detail_agent(s: State):
                 "Missing: " + ", ".join(missing)
             )
 
+    if s["outcome"] == "confirm" and reasons:
+        replies = [
+            "Your visit needs follow-up and has not been confirmed."
+            if reply == REPLY["confirm"]
+            else reply
+            for reply in replies
+        ]
+
     return {
         "details": d.model_dump(),
         "replies": replies,
@@ -543,7 +555,7 @@ def decision_agent(s: State):
 
     new_slot = details.get("slot")
 
-    if new_slot and new_slot != old:
+    if new_slot and new_slot != old and not details.get("slot_is_vague"):
 
         success, previous = db.reschedule(
             cid,

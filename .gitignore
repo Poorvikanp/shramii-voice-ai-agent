@@ -5,6 +5,12 @@
 
 # Keep the example configuration
 !.env.example
+.secrets/
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Python
 __pycache__/

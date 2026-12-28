@@ -1,76 +1,59 @@
 # Shramii Voice AI Agent - Integration Design
 
-**Status key:** Solid paths and the listed FastAPI/database workflow describe the current implementation. Dashed paths and items marked **Proposed** are production integrations, not implemented features.
+**Status:** Solid paths are implemented. Dashed paths and items labeled Proposed are future integrations.
 
-## Architecture
+## Architecture and conditional routing
 
 <!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
 ```mermaid
 flowchart LR
     subgraph Current["Current implementation"]
-        Simulator["Customer and call simulator"]
-        API["FastAPI integration layer"]
-        Graph["LangGraph orchestrator"]
-        Calling["Calling Agent"]
-        Route["Response routing"]
-        Retry["Invalid key retry"]
+        Run["run.py simulation"]
+        API["FastAPI Integration Layer"]
+        Graph["LangGraph"]
+        Calling["Calling Agent - retries invalid keys internally"]
         Detail["Detail Agent"]
         Decision["Decision Agent"]
-        Followup["Pending human follow-up flag"]
-        DNC["Stop future calls and record request"]
+        Handoff["Human handoff - sets follow-up flag"]
         PG[("PostgreSQL")]
         Mongo[("MongoDB calls")]
-        LangSmith["LangSmith tracing"]
+        Trace["LangSmith"]
     end
     subgraph Proposed["Proposed production integrations"]
         Platform["Existing Booking Platform"]
         Telephony["Telephony provider"]
-        ReviewQueue["Human Review Queue"]
+        Queue["Human Review Queue"]
+        DNC["Early Do Not Call stop and record"]
     end
 
-    Simulator -->|"simulated call input"| API
-    API -->|"invoke workflow"| Graph
+    Run -->|"direct graph invocation; bypasses FastAPI"| Graph
+    API -->|"current call API"| Graph
     Graph --> Calling
-    Calling --> Route
-    Route -->|"confirm or reschedule"| Detail
+    Calling -->|"confirm or reschedule"| Detail
     Detail --> Decision
-    Route -->|"cancel"| Decision
-    Route -->|"no answer; skip Detail"| Decision
-    Decision -->|"follow-up required"| Followup
-    Route -->|"invalid key"| Retry
-    Retry -->|"retry Calling Agent"| Calling
-    Retry -->|"repeated failure"| Decision
-    Route -.->|"proposed DNC bypasses Detail"| DNC
-    DNC -.->|"proposed request record"| PG
-    Detail -->|"current DNC record update"| PG
-    Decision -->|"booking and schedule data"| PG
-    API -->|"transcript and decision record"| Mongo
-    Graph -->|"execution traces"| LangSmith
+    Calling -->|"cancel"| Decision
+    Calling -->|"no answer; skip Detail"| Decision
+    Calling -->|"invalid key after internal retries"| Decision
+    Decision -->|"reasons present"| Handoff
+    Decision -->|"booking and schedule"| PG
+    Detail -->|"current Do Not Call record"| PG
+    Run -->|"call history"| Mongo
+    API -->|"call history"| Mongo
+    Graph -->|"traces"| Trace
 
-    Telephony -.->|"proposed call webhooks"| API
     Platform -.->|"proposed booking webhooks"| API
     API -.->|"proposed visit and slot APIs"| Platform
-    Decision -.->|"proposed escalation"| ReviewQueue
-    Followup -.->|"proposed production queue"| ReviewQueue
+    Telephony -.->|"proposed call webhooks"| API
+    API -.->|"proposed early DNC check"| DNC
+    DNC -.->|"record request"| PG
+    Decision -.->|"proposed escalation"| Queue
 ```
 
-**Conditional routing:** Confirm/reschedule goes through Calling → Detail → Decision; cancel goes Calling → Decision. No answer skips Detail and is flagged for follow-up. Invalid keys retry Calling and repeated failures are escalated. The Do Not Call early exit shown dashed is proposed: currently, the Detail Agent detects the request and updates the customer's record. The current workflow records human-follow-up reasons; the separate queue is proposed.
+**Current:** `run.py` invokes the graph directly, bypassing FastAPI. The API separately exposes `GET /health`, `POST /calls/{customer_id}`, and `GET /calls/{customer_id}/history`. The three workflow agents are Calling, Detail, and Decision; invalid-key retries are internal Calling Agent logic, and outcome routing uses LangGraph conditional edges. The Detail Agent currently detects Do Not Call speech and updates the customer record. Human handoff sets a follow-up flag; it does not create a live queue or use `interrupt()`.
 
-The current system accepts simulated call inputs and uses its own PostgreSQL booking workflow. It is **not connected** to an external booking platform or live telephony service.
+**Proposed:** The Existing Booking Platform integration, live telephony, early Do Not Call route, and separate Human Review Queue are not implemented. The production queue should receive urgent complaints, unresolved cases, booking conflicts, and processing failures.
 
-## API and Webhook Contract
-
-### Currently implemented FastAPI endpoints
-
-| Method and endpoint | Purpose |
-|---|---|
-| `GET /health` | Check application database connectivity |
-| `POST /calls/{customer_id}` | Run the simulated call workflow |
-| `GET /calls/{customer_id}/history` | Retrieve stored call history |
-
-These are the current application endpoints, not the proposed booking-platform contract below.
-
-### Proposed external integration APIs and webhooks
+## Proposed platform APIs and webhooks
 
 | Direction | API / Webhook | Purpose |
 |---|---|---|
@@ -80,28 +63,23 @@ These are the current application endpoints, not the proposed booking-platform c
 | Us → Platform | `GET /technicians/slots` | Check availability |
 | Us → Platform | `PATCH /visits/{id}` | Confirm, cancel or reschedule |
 
-All external APIs, webhooks, and provider connections in this table are **proposed**; the current implementation uses simulated inputs and local database operations.
+All listed platform and telephony interfaces are proposed. The current system uses simulated call inputs and its own PostgreSQL booking workflow.
 
-## Data Stores
+## Data and production safeguards
 
-| Store | Tables / collection | Purpose and status |
+| Store | Current data |
+|---|---|
+| PostgreSQL | `customers`, `visits`, `technicians`, `waiting_list`, `call_responses`, `schedule` |
+| MongoDB collection `calls` | `transcript`, extracted JSON, `decision`, `reasons`, `needs_human` |
+
+`UNIQUE(technician_id, visit_date, slot)` on `schedule` prevents double-booking technician slots.
+
+| Risk | Current handling | Proposed production safeguard |
 |---|---|---|
-| PostgreSQL | `customers`, `visits`, `technicians`, `waiting_list`, `call_responses`, `schedule` | Current structured customer, visit, response, and scheduling data |
-| MongoDB collection `calls` | `transcript`, extracted JSON, `decision`, `reasons`, `needs_human` | Current call history and workflow decision record |
-
-The PostgreSQL schema defines `UNIQUE(technician_id, visit_date, slot)` on `schedule` to prevent double booking of technician appointment slots. Retain this constraint when adding the proposed platform integration.
-
-## Human Review and Failure Handling
-
-Urgent complaints, unresolved cases, booking conflicts, and failed processing require human attention. Today the workflow flags cases with reasons / a pending human-follow-up state; it does **not** provide a persistent production review queue. The separate Human Review Queue in the diagram is proposed.
-
-| Failure or risk | Current behavior | Proposed production safeguard |
-|---|---|---|
-| Duplicate webhooks | No external webhooks are implemented | Detect by idempotency key and ignore duplicates |
+| Duplicate or invalid webhooks | No external webhook receiver | Idempotency keys; verify provider signatures |
 | Booking platform unavailable | No external platform connection | Queue updates, retry with exponential backoff, then alert |
-| LLM / model failure | Workflow errors are returned by the API and can be traced in LangSmith | Retry, then escalate to the Human Review Queue |
-| Invalid or fake webhook | No webhook receiver is implemented | Verify provider signatures before processing |
-| Database failure | Health check reports failure; workflow API returns an error | Return an error and never report an unsuccessful booking as confirmed |
-| Urgent complaint, unresolved case, booking conflict | Reasons are recorded and cases are flagged for follow-up | Route to a staffed Human Review Queue with urgency and outcome tracking |
+| LLM/model failure | API returns an error; LangSmith traces executions | Retry, then escalate to human review |
+| Database failure | Health check reports failure; workflow returns an error | Do not report a failed booking as confirmed |
+| Urgent, unresolved, conflict, or failed processing | Workflow records reasons and sets a follow-up flag | Route to a staffed Human Review Queue |
 
-LangSmith provides execution tracing in the current implementation. Webhook security, durable queuing, retry/alert policies, live telephony, external booking-platform synchronization, and the production human-review queue remain proposed.
+LangSmith tracing and local database operations are current. External synchronization, webhook security, durable retries/alerts, live telephony, and the production human-review queue remain proposed.

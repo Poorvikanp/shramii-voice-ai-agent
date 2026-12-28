@@ -126,19 +126,25 @@ def main():
     with open("results.md", "w", encoding="utf-8") as file:
 
         file.write(
-            "| Case | Outcome | Decision | What the customer heard |\n"
+            "| Case | Customer input | Outcome | Decision | What the customer heard |\n"
         )
 
-        file.write("|---|---|---|---|\n")
+        file.write("|---|---|---|---|---|\n")
 
         for case, cid in TEST_CASES.items():
 
             result = results[cid]
+            call = CALLS[cid]
+            customer_input = (
+                call["speech"] or f"Key presses: {call['keys']}"
+            ).replace("|", "\\|")
+            decision = result["decision"].replace("|", "\\|")
+            replies = " / ".join(result["replies"]).replace("|", "\\|")
 
             file.write(
-                f"| {case} | {result['outcome']} | "
-                f"{result['decision']} | "
-                f"{result['replies'][-1]} |\n"
+                f"| {case} | {customer_input} | {result['outcome']} | "
+                f"{decision} | "
+                f"{replies} |\n"
             )
 
     print("\n========== TEST RESULTS ==========")
