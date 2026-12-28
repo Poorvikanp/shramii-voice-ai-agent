@@ -7,6 +7,9 @@ The system is designed to automate customer appointment confirmation and managem
 ## 2. High-Level Architecture
 
 **Customer / Call Simulator → FastAPI Backend → LangGraph Orchestrator**
+## Architecture Diagram
+
+![Shramii Voice AI Agent Integration Design](integration-design.png)
 
 The LangGraph workflow coordinates three agents:
 
